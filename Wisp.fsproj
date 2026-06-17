@@ -8,6 +8,7 @@
     <Compile Include="Layout.fs" />
     <Compile Include="Theme.fs" />
     <Compile Include="Widgets.fs" />
+    <Compile Include="Atrium.fs" />
     <Compile Include="Host.fs" />
   </ItemGroup>
   <ItemGroup>

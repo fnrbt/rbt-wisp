@@ -15,12 +15,16 @@ open Platform.WaylandWindow
 open Wisp.Reactive
 open Wisp.Layout
 
-/// App-level key handler: (keycode, shift, ctrl). The app sets this before `run`.
-let keyHandler : (int -> bool -> bool -> unit) ref = ref (fun _ _ _ -> ())
+/// App-level key handler: (keycode, shift, ctrl, alt). The app sets this before `run`.
+let keyHandler : (int -> bool -> bool -> bool -> unit) ref = ref (fun _ _ _ _ -> ())
 
 /// Marshal a callback onto the UI/event-loop thread (for background work — e.g. async rendering).
 /// Defaults to running inline (headless); `run` wires it to the window's timer queue.
 let uiPost : ((unit -> unit) -> unit) ref = ref (fun f -> f ())
+
+/// Schedule a callback on the UI thread after `ms` (for animation pumps driven on-thread, so the
+/// window's non-thread-safe timer list is only touched from the loop). Defaults to inline (headless).
+let setTimeout : (int -> (unit -> unit) -> unit) ref = ref (fun _ f -> f ())
 
 let createWindow (title: string) (w: int) (h: int) : IWindow =
     let wayland = Environment.GetEnvironmentVariable "WAYLAND_DISPLAY"
@@ -51,6 +55,7 @@ let run (title: string) (w: int) (h: int) (root: unit -> Element) =
     let win = createWindow title w h
     Scheduler.requestFrame <- fun () -> win.RequestRedraw()
     uiPost.Value <- fun f -> win.SetTimeout(0, f) |> ignore
+    setTimeout.Value <- fun ms f -> win.SetTimeout(ms, f) |> ignore
     let mutable rootEl = Unchecked.defaultof<Element>
     createRoot (fun _ -> rootEl <- root ()) |> ignore
     let mutable curW, curH = w, h
@@ -58,6 +63,7 @@ let run (title: string) (w: int) (h: int) (root: unit -> Element) =
     let mutable mx, my = 0.0, 0.0
     let mutable shift = false
     let mutable ctrl = false
+    let mutable alt = false
     let mutable lastHover: (bool -> unit) option = None
 
     let dispatch (kind: PointerKind) (x: float) (y: float) =
@@ -95,19 +101,29 @@ let run (title: string) (w: int) (h: int) (root: unit -> Element) =
         | KeyDown(kc, _) ->
             if kc = 50 || kc = 62 then shift <- true
             elif kc = 37 || kc = 105 then ctrl <- true
+            elif kc = 64 || kc = 108 then alt <- true
             else
                 match Focus.binding with
-                | Some(v, submit) when not ctrl ->
-                    (match kc with
-                     | 22 -> if v.Peek().Length > 0 then v.Value <- v.Peek().Substring(0, v.Peek().Length - 1)  // backspace
-                     | 36 -> submit ()                                                                          // Enter
-                     | 9 -> Focus.blur ()                                                                        // Escape
-                     | _ -> match keyChar kc shift with Some ch -> v.Value <- v.Peek() + ch | None -> ())
-                    win.RequestRedraw()
-                | _ -> keyHandler.Value kc shift ctrl; win.RequestRedraw()
+                | Some(v, onKey) when not ctrl ->
+                    let keyName =
+                        match kc with
+                        | 22 -> "Backspace" | 36 -> "Enter" | 9 -> "Escape" | 23 -> "Tab" | 119 -> "Delete"
+                        | 110 -> "Home" | 115 -> "End" | 111 -> "ArrowUp" | 116 -> "ArrowDown"
+                        | 113 -> "ArrowLeft" | 114 -> "ArrowRight"
+                        | _ -> (match keyChar kc shift with Some c -> c | None -> "")
+                    if keyName <> "" then
+                        if not (onKey keyName shift) then
+                            match keyName with
+                            | "Backspace" -> if v.Peek().Length > 0 then v.Value <- v.Peek().Substring(0, v.Peek().Length - 1)
+                            | "Escape" -> Focus.blur ()
+                            | c when c.Length = 1 -> v.Value <- v.Peek() + c
+                            | _ -> ()
+                        win.RequestRedraw()
+                | _ -> keyHandler.Value kc shift ctrl alt; win.RequestRedraw()
         | KeyUp(kc, _) ->
             if kc = 50 || kc = 62 then shift <- false
             elif kc = 37 || kc = 105 then ctrl <- false
+            elif kc = 64 || kc = 108 then alt <- false
         | Resize(nw, nh) -> curW <- nw; curH <- nh; rootEl.NeedsLayout <- true; win.RequestRedraw()
         | Close -> win.Close()
         | _ -> ()
