@@ -100,10 +100,13 @@ let flushLayout () =
 /// focused input's value signal; widgets read `currentId` (a signal) to show a caret reactively.
 module Focus =
     let currentId = signal 0
-    let mutable binding: (Signal<string> * (unit -> unit)) option = None
+    /// (value signal, key handler). The handler gets a key name (a character, or "Enter"/"Escape"/
+    /// "Backspace"/"ArrowLeft"/… ) plus shift, and returns true if it consumed the key (the host then
+    /// skips default text editing).
+    let mutable binding: (Signal<string> * (string -> bool -> bool)) option = None
     let mutable private nextId = 0
     let newId () = nextId <- nextId + 1; nextId
-    let focus (id: int) (v: Signal<string>) (submit: unit -> unit) = binding <- Some(v, submit); currentId.Value <- id
+    let focus (id: int) (v: Signal<string>) (onKey: string -> bool -> bool) = binding <- Some(v, onKey); currentId.Value <- id
     let blur () = binding <- None; currentId.Value <- 0
     let isFocused (id: int) = currentId.Value = id
 
@@ -137,6 +140,12 @@ let canvas (w: float) (h: float) (draw: float -> float -> float -> float -> Cmd 
 let canvasFill (draw: float -> float -> float -> float -> Cmd list) : Element =
     mk [] (fun e c -> e.Size <- { W = c.MaxW; H = c.MaxH })
           (fun e x y -> draw x y e.Size.W e.Size.H)
+
+/// A fixed-size canvas whose `draw` works in LOCAL coordinates (origin 0,0) — the commands are
+/// translated to the element's position for you. This is the idiom for icons and page content
+/// authored at the origin (vs `canvas`, which hands you absolute coords).
+let canvasAt (w: float) (h: float) (draw: unit -> Cmd list) : Element =
+    canvas w h (fun x y _ _ -> [ Group(Matrix3x2.translate x y, 1.0, draw ()) ])
 
 /// A zero-size, no-op element (placeholder).
 let empty : Element = mk [] (fun e _ -> e.Size <- { W = 0.0; H = 0.0 }) (fun _ _ _ -> [])
@@ -199,6 +208,17 @@ let padding (p: float) (child: Element) : Element =
             e.Size <- BoxConstraints.constrain c { W = child.Size.W + 2.0 * p; H = child.Size.H + 2.0 * p })
         (fun e x y -> child.Paint(x, y))
 
+/// Asymmetric padding (horizontal `px`, vertical `py`).
+let padXY (px: float) (py: float) (child: Element) : Element =
+    mk [ child ]
+        (fun e c ->
+            let inner = { MinW = max 0.0 (c.MinW - 2.0 * px); MaxW = max 0.0 (c.MaxW - 2.0 * px)
+                          MinH = max 0.0 (c.MinH - 2.0 * py); MaxH = max 0.0 (c.MaxH - 2.0 * py) }
+            child.Layout inner
+            child.X <- px; child.Y <- py
+            e.Size <- BoxConstraints.constrain c { W = child.Size.W + 2.0 * px; H = child.Size.H + 2.0 * py })
+        (fun e x y -> child.Paint(x, y))
+
 let center (child: Element) : Element =
     mk [ child ]
         (fun e c ->
@@ -239,6 +259,24 @@ let heightBox (h: float) (child: Element) : Element =
         (fun e c ->
             child.Layout { MinW = 0.0; MaxW = c.MaxW; MinH = h; MaxH = h }
             child.X <- 0.0; child.Y <- 0.0; e.Size <- { W = c.MaxW; H = h })
+        (fun e x y -> child.Paint(x, y))
+
+/// Fixed height, sizes width to content.
+let fixedHeight (h: float) (child: Element) : Element =
+    mk [ child ]
+        (fun e c ->
+            child.Layout { MinW = 0.0; MaxW = c.MaxW; MinH = h; MaxH = h }
+            child.X <- 0.0; child.Y <- 0.0; e.Size <- { W = child.Size.W; H = h })
+        (fun e x y -> child.Paint(x, y))
+
+/// Reports the laid-out size to `cb` whenever it changes (a size probe — e.g. to drive fit-to-width
+/// from the viewport size). The callback must not subscribe reactively (it runs during layout).
+let onResize (cb: float -> float -> unit) (child: Element) : Element =
+    let last = ref (-1.0, -1.0)
+    mk [ child ]
+        (fun e c ->
+            child.Layout c; child.X <- 0.0; child.Y <- 0.0; e.Size <- child.Size
+            if last.Value <> (e.Size.W, e.Size.H) then last.Value <- (e.Size.W, e.Size.H); cb e.Size.W e.Size.H)
         (fun e x y -> child.Paint(x, y))
 
 /// Paint a background colour behind a child (sizes to the child).
@@ -515,6 +553,24 @@ let dyn (key: unit -> 'k) (render: unit -> Element) : Element =
         |> ignore)
     |> ignore
     container
+
+/// A 2-axis scroll viewport: fills its constraints, measures the child at its natural size, and
+/// clips + offsets by (scrollX, scrollY). Centres the child on an axis where it's smaller than the
+/// viewport (so a page sits top-centre); the wheel scrolls vertically.
+let scrollArea (scrollX: Signal<float>) (scrollY: Signal<float>) (child: Element) : Element =
+    let e =
+        mk [ child ]
+            (fun e c -> child.Layout { MinW = 0.0; MaxW = 1.0e7; MinH = 0.0; MaxH = 1.0e7 }; e.Size <- { W = c.MaxW; H = c.MaxH })
+            (fun e x y ->
+                let ch = e.Children.[0]
+                let vw, vh = e.Size.W, e.Size.H
+                let offX = if ch.Size.W <= vw then (vw - ch.Size.W) / 2.0 else -(max 0.0 (min (ch.Size.W - vw) (scrollX.Peek())))
+                let offY = if ch.Size.H <= vh then 0.0 else -(max 0.0 (min (ch.Size.H - vh) (scrollY.Peek())))
+                ch.X <- offX; ch.Y <- offY
+                [ Cmd.Clip(rectPath (rect x y vw vh), NonZero, ch.Paint(x, y)) ])
+    e.SizedByParent <- true
+    e.OnScroll <- Some(fun dy -> scrollY.Value <- max 0.0 (scrollY.Peek() - dy); markNeedsLayout e)
+    e
 
 /// A vertical scroll viewport: fills its constraints, lays the child out tall, clips + offsets.
 let scrollView (scrollY: Signal<float>) (child: Element) : Element =

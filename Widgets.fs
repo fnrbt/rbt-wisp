@@ -35,6 +35,27 @@ let panel (child: Element) : Element =
 
 let divider () : Element = hrule 1.0 Palette.border
 
+// ── icons (stroked, in local coords via canvasAt) ───────
+module Icon =
+    let private stk (w: float) (color: Color) : StrokeStyle =
+        { Width = w * 1.0<px>; Cap = Round; Join = RoundJoin; Paint = Solid color; DashArray = []; DashOffset = 0.0<px>; MiterLimit = 4.0 }
+    let private poly pts w color = StrokePath(pts, stk w color)
+    let close sz color = canvasAt sz sz (fun () -> let m = sz * 0.28 in [ poly [ MoveTo(vec2 m m); LineTo(vec2 (sz - m) (sz - m)) ] 1.3 color; poly [ MoveTo(vec2 (sz - m) m); LineTo(vec2 m (sz - m)) ] 1.3 color ])
+    let check sz color = canvasAt sz sz (fun () -> [ poly [ MoveTo(vec2 (sz * 0.2) (sz * 0.5)); LineTo(vec2 (sz * 0.42) (sz * 0.72)); LineTo(vec2 (sz * 0.8) (sz * 0.28)) ] 1.6 color ])
+    let chevronDown sz color = canvasAt sz sz (fun () -> [ poly [ MoveTo(vec2 (sz * 0.25) (sz * 0.35)); LineTo(vec2 (sz * 0.5) (sz * 0.65)); LineTo(vec2 (sz * 0.75) (sz * 0.35)) ] 1.4 color ])
+    let chevronUp sz color = canvasAt sz sz (fun () -> [ poly [ MoveTo(vec2 (sz * 0.25) (sz * 0.65)); LineTo(vec2 (sz * 0.5) (sz * 0.35)); LineTo(vec2 (sz * 0.75) (sz * 0.65)) ] 1.4 color ])
+    let arrowLeft sz color = canvasAt sz sz (fun () -> [ poly [ MoveTo(vec2 (sz * 0.6) (sz * 0.2)); LineTo(vec2 (sz * 0.28) (sz * 0.5)); LineTo(vec2 (sz * 0.6) (sz * 0.8)) ] 1.6 color ])
+    let arrowRight sz color = canvasAt sz sz (fun () -> [ poly [ MoveTo(vec2 (sz * 0.4) (sz * 0.2)); LineTo(vec2 (sz * 0.72) (sz * 0.5)); LineTo(vec2 (sz * 0.4) (sz * 0.8)) ] 1.6 color ])
+    let plus sz color = canvasAt sz sz (fun () -> [ poly [ MoveTo(vec2 (sz * 0.5) (sz * 0.22)); LineTo(vec2 (sz * 0.5) (sz * 0.78)) ] 1.6 color; poly [ MoveTo(vec2 (sz * 0.22) (sz * 0.5)); LineTo(vec2 (sz * 0.78) (sz * 0.5)) ] 1.6 color ])
+    let minus sz color = canvasAt sz sz (fun () -> [ poly [ MoveTo(vec2 (sz * 0.22) (sz * 0.5)); LineTo(vec2 (sz * 0.78) (sz * 0.5)) ] 1.6 color ])
+    let hamburger sz color = canvasAt sz sz (fun () -> let m = sz * 0.22 in let w = sz - 2.0 * m in [ FillRoundedRect(rect m (sz * 0.28) w (sz * 0.08), 1.0<px>, color); FillRoundedRect(rect m (sz * 0.46) w (sz * 0.08), 1.0<px>, color); FillRoundedRect(rect m (sz * 0.64) w (sz * 0.08), 1.0<px>, color) ])
+    let grid sz color = canvasAt sz sz (fun () -> let m = sz * 0.22 in let s = (sz - 2.0 * m - sz * 0.08) / 2.0 in let g = sz * 0.08 in [ FillRoundedRect(rect m m s s, 1.0<px>, color); FillRoundedRect(rect (m + s + g) m s s, 1.0<px>, color); FillRoundedRect(rect m (m + s + g) s s, 1.0<px>, color); FillRoundedRect(rect (m + s + g) (m + s + g) s s, 1.0<px>, color) ])
+    let search sz color =
+        canvasAt sz sz (fun () ->
+            let cx, cy, r = sz * 0.42, sz * 0.42, sz * 0.24
+            [ StrokePath([ MoveTo(vec2 (cx + r) cy); ArcTo(r * 1.0<px>, r * 1.0<px>, 0.0, true, true, vec2 (cx - r) cy); ArcTo(r * 1.0<px>, r * 1.0<px>, 0.0, true, true, vec2 (cx + r) cy) ], stk 1.4 color)
+              poly [ MoveTo(vec2 (cx + r * 0.7) (cy + r * 0.7)); LineTo(vec2 (sz * 0.78) (sz * 0.78)) ] 1.6 color ])
+
 /// A 16px checkbox bound to a thunk; click calls `onToggle`.
 let checkbox (get: unit -> bool) (onToggle: unit -> unit) : Element =
     clickable onToggle
@@ -80,24 +101,33 @@ let selectCycle (get: unit -> string) (onClick: unit -> unit) : Element =
         (roundedBackground Radius.sm Palette.surfaceHigh
             (padding Spacing.sm (textf FontSize.sm Palette.text false get)))
 
-/// A single-line text input bound to a string signal. Click to focus; the host routes character
-/// keys / backspace / Enter (submit) to it. Shows a caret while focused.
-let textInput (value: Signal<string>) (placeholder: string) (onSubmit: unit -> unit) : Element =
-    let id = Focus.newId ()
+/// A single-line text input bound to a string signal, with a key handler (key name + shift →
+/// handled). Click to focus; the host routes keys here, falling back to default editing when the
+/// handler returns false. Shows a caret while focused.
+let textInputId (id: int) (value: Signal<string>) (placeholder: string) (onKey: string -> bool -> bool) : Element =
     let display () =
         let v = value.Value
         let focused = Focus.isFocused id
         if v = "" && not focused then placeholder
         elif focused then v + "|"
         else v
-    let color () = if value.Value = "" && not (Focus.isFocused id) then Palette.textDim else Palette.text
-    clickable (fun () -> Focus.focus id value onSubmit)
+    clickable (fun () -> Focus.focus id value onKey)
         (roundedBackground Radius.sm Palette.surfaceHigh
-            (padding Spacing.md (textf FontSize.body (color ()) false display)))
+            (padding Spacing.md (textf FontSize.body Palette.text false display)))
+
+let textInputK (value: Signal<string>) (placeholder: string) (onKey: string -> bool -> bool) : Element =
+    textInputId (Focus.newId ()) value placeholder onKey
+
+/// A text input whose Enter submits.
+let textInput (value: Signal<string>) (placeholder: string) (onSubmit: unit -> unit) : Element =
+    textInputK value placeholder (fun k _ -> if k = "Enter" then onSubmit (); true else false)
 
 // ── menu bar (hover-follow pulldowns) ────────────────────
-type MenuItem = { Label: string; Action: unit -> unit }
-let menuSep = { Label = "-"; Action = ignore }
+type MenuItem = { Label: string; Action: unit -> unit; Checked: (unit -> bool) option; Shortcut: string option }
+let menuItem (label: string) (action: unit -> unit) = { Label = label; Action = action; Checked = None; Shortcut = None }
+let menuItemShortcut (label: string) (shortcut: string) (action: unit -> unit) = { Label = label; Action = action; Checked = None; Shortcut = Some shortcut }
+let menuItemChecked (label: string) (isChecked: unit -> bool) (action: unit -> unit) = { Label = label; Action = action; Checked = Some isChecked; Shortcut = None }
+let menuSep = { Label = "-"; Action = ignore; Checked = None; Shortcut = None }
 type Menu = { Title: string; Items: MenuItem list }
 type MenuBarState = { Menus: Menu list; Open: Signal<int>; Widths: float[]; Xoffs: float[]; BarH: float }
 
@@ -123,18 +153,22 @@ let menuBarTriggers (st: MenuBarState) : Element =
                                 (sizedBox st.Widths.[i] st.BarH (center (text FontSize.body Palette.text m.Title))))) ]))
 
 let private menuDropdown (st: MenuBarState) (m: Menu) : Element =
-    // CStart (not CStretch) so the panel sizes to its content width, not the full-window overlay.
-    roundedBackground Radius.md Palette.surfaceHigh
-        (padding Spacing.xs
-            (columnA MStart CStart 1.0
-                [ for it in m.Items ->
-                    if it.Label = "-" then hrule 1.0 Palette.border
-                    else
-                        let hov = signal false
-                        hoverable (fun e -> hov.Value <- e)
-                            (clickable (fun () -> it.Action (); st.Open.Value <- -1)
-                                (backgroundf (fun () -> if hov.Value then Palette.surfaceHover else Palette.surfaceHigh)
-                                    (padding Spacing.md (sizedBox 150.0 18.0 (text FontSize.body Palette.text it.Label))))) ]))
+    // fixedWidth so the panel doesn't stretch to the full-window overlay, and right-aligned
+    // shortcuts have a width to align to.
+    let renderItem (it: MenuItem) : Element =
+        if it.Label = "-" then padXY 0.0 Spacing.xs (hrule 1.0 Palette.border)
+        else
+            let hov = signal false
+            let lead = (match it.Checked with Some f when f () -> Icon.check 14.0 Palette.accent | _ -> sizedBox 14.0 14.0 empty)
+            let trail = (match it.Shortcut with Some s -> text FontSize.sm Palette.textDim s | None -> empty)
+            hoverable (fun e -> hov.Value <- e)
+                (clickable (fun () -> it.Action (); st.Open.Value <- -1)
+                    (backgroundf (fun () -> if hov.Value then Palette.surfaceHover else Palette.surfaceHigh)
+                        (padXY Spacing.md 6.0
+                            (rowA MStart CCenter Spacing.md [ lead; expanded 1 (text FontSize.body Palette.text it.Label); trail ]))))
+    fixedWidth 230.0
+        (roundedBackground Radius.md Palette.surfaceHigh
+            (padding Spacing.xs (columnA MStart CStretch 1.0 (m.Items |> List.map renderItem))))
 
 /// The open dropdown, as a top-level overlay (place in the root stack so it can paint over content).
 let menuBarOverlay (st: MenuBarState) : Element =
