@@ -5,7 +5,7 @@ module Themes
 // restrained accent use, nested surfaces — not a soup of buttons. Each theme is a token record
 // plus a `Chrome` style that the shared painters switch on.
 
-open Renderer
+open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 

@@ -7,7 +7,7 @@ module Wisp.Atrium
 // image editor and the PDF viewer skin themselves with. Theme is chosen at launch via WISP_THEME
 // (or IMGEDIT_THEME); switching is API-level (components run once, so the palette is captured at build).
 
-open Renderer
+open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 

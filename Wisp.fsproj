@@ -12,7 +12,7 @@
     <Compile Include="Host.fs" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../renderer/Renderer.fsproj" />
-    <ProjectReference Include="../widgets/platform/Platform.fsproj" />
+    <ProjectReference Include="../rbt-renderer/Rbt.Renderer.fsproj" />
+    <ProjectReference Include="../rbt-widgets/platform/Platform.fsproj" />
   </ItemGroup>
 </Project>

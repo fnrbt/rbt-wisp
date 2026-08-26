@@ -9,7 +9,7 @@ module PdfViewer
 
 open System
 open FsPdf
-open Renderer
+open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 open Wisp.Widgets

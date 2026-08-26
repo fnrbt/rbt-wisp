@@ -3,7 +3,7 @@ module VideoEditApp
 open System
 open System.Diagnostics
 open System.Threading.Tasks
-open Renderer
+open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 open VideoEdit
@@ -30,7 +30,7 @@ let main argv =
             r, "GLES"
         with _ ->
             let bk = Raster.create ()
-            (fun (t: float) -> Renderer.Scene.render bk pw ph (mk t)), "sw"
+            (fun (t: float) -> Rbt.Renderer.Scene.render bk pw ph (mk t)), "sw"
 
     let doRender (st: VState) =
         if not (st.Rendering.Peek()) then
