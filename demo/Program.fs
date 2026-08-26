@@ -1,6 +1,6 @@
 module WispDemo
 
-open Renderer
+open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 open Wisp.Widgets

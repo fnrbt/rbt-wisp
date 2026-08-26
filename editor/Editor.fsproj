@@ -21,6 +21,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Wisp.fsproj" />
-    <ProjectReference Include="../../renderer/Renderer.fsproj" />
+    <ProjectReference Include="../../renderer/Rbt.Renderer.fsproj" />
   </ItemGroup>
 </Project>

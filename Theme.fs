@@ -1,6 +1,6 @@
 module Wisp.Theme
 
-open Renderer
+open Rbt.Renderer
 
 /// Minimal dark token set (the editor is dark). Grown as needed — Wisp's own, no Composit.
 module Palette =

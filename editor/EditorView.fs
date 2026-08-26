@@ -5,7 +5,7 @@ module Editor.EditorView
 // bars, status bar) is rebuilt on the shared atrium theme. The code surface stays dark so the F#
 // syntax palette (tuned for a dark background) reads regardless of the chrome theme.
 
-open Renderer
+open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 open Editor.Rope

@@ -2,7 +2,7 @@ module ThemesApp
 
 open System.IO
 open System.Diagnostics
-open Renderer
+open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 

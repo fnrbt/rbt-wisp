@@ -1,6 +1,6 @@
 module Editor.FSharpService
 
-open Renderer
+open Rbt.Renderer
 open FSharp.Compiler.Tokenization
 open FSharp.Compiler.CodeAnalysis
 open FSharp.Compiler.Text

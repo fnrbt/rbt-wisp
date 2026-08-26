@@ -8,10 +8,10 @@ open System
 open System.IO
 open System.Diagnostics
 open System.Runtime.InteropServices
-open Renderer
-open Platform
-open Platform.X11Window
-open Platform.WaylandWindow
+open Rbt.Renderer
+open Rbt.Widgets.Platform
+open Rbt.Widgets.Platform.X11Window
+open Rbt.Widgets.Platform.WaylandWindow
 open Wisp.Reactive
 open Wisp.Layout
 
@@ -43,6 +43,17 @@ let private keyChar (kc: int) (shift: bool) : string option =
     | 54 -> l 'c' | 55 -> l 'v' | 56 -> l 'b' | 57 -> l 'n' | 58 -> l 'm' | 65 -> Some " "
     | 10 -> Some "1" | 11 -> Some "2" | 12 -> Some "3" | 13 -> Some "4" | 14 -> Some "5"
     | 15 -> Some "6" | 16 -> Some "7" | 17 -> Some "8" | 18 -> Some "9" | 19 -> Some "0"
+    | 20 -> Some(if shift then "_" else "-")
+    | 21 -> Some(if shift then "+" else "=")
+    | 34 -> Some(if shift then "{" else "[")
+    | 35 -> Some(if shift then "}" else "]")
+    | 47 -> Some(if shift then ":" else ";")
+    | 48 -> Some(if shift then "\"" else "'")
+    | 49 -> Some(if shift then "~" else "`")
+    | 51 -> Some(if shift then "|" else "\\")
+    | 59 -> Some(if shift then "<" else ",")
+    | 60 -> Some(if shift then ">" else ".")
+    | 61 -> Some(if shift then "?" else "/")
     | _ -> None
 
 let rec private absPos (e: Element) : float * float =
@@ -50,8 +61,9 @@ let rec private absPos (e: Element) : float * float =
     | Some p -> let px, py = absPos p in px + e.X, py + e.Y
     | None -> e.X, e.Y
 
-/// Build the root once and run the window loop.
-let run (title: string) (w: int) (h: int) (root: unit -> Element) =
+/// Build the root once and run the window loop. Accelerated mode keeps a persistent
+/// GLES backend; current platform windows still present its readback through SHM.
+let private runWith (accelerated: bool) (title: string) (w: int) (h: int) (root: unit -> Element) =
     let win = createWindow title w h
     Scheduler.requestFrame <- fun () -> win.RequestRedraw()
     uiPost.Value <- fun f -> win.SetTimeout(0, f) |> ignore
@@ -65,22 +77,49 @@ let run (title: string) (w: int) (h: int) (root: unit -> Element) =
     let mutable ctrl = false
     let mutable alt = false
     let mutable lastHover: (bool -> unit) option = None
+    let mutable gl: GlBackend.PersistentGlBackend option = None
+    let mutable glW, glH = 0, 0
+
+    let ensureGl rw rh =
+        if accelerated && (gl.IsNone || rw <> glW || rh <> glH) then
+            match gl with Some old -> old.Destroy() | None -> ()
+            gl <- Some (GlBackend.createPersistent rw rh)
+            glW <- rw
+            glH <- rh
+    match win with
+    | :? WaylandWindow as wayland ->
+        wayland.OnTextEvent <- Some(fun kind text _cursor ->
+            if kind = "commit" && text <> "" then
+                match Focus.binding with
+                | Some(RawBinding sink) -> sink.TextInput text
+                | Some(TextBinding(value, _)) -> value.Value <- value.Peek() + text
+                | None -> ()
+                win.RequestRedraw())
+    | _ -> ()
 
     let dispatch (kind: PointerKind) (x: float) (y: float) =
         match kind, captured with
         | Down, _ ->
             match hitTest rootEl x y with
-            | Some(e, lx, ly) -> captured <- Some e; (match e.OnPointer with Some hd -> hd Down lx ly | None -> ())
+            | Some(e, lx, ly) ->
+                captured <- Some e
+                match e.OnPointer with Some handler -> handler Down lx ly | None -> ()
             | None -> captured <- None
         | (Move | Up), Some e ->
             let ax, ay = absPos e
-            (match e.OnPointer with Some hd -> hd kind (x - ax) (y - ay) | None -> ())
+            match e.OnPointer with Some handler -> handler kind (x - ax) (y - ay) | None -> ()
             if kind = Up then captured <- None
         | _ -> ()
 
     let onInput (ev: InputEvent) =
         match ev with
-        | MouseButton(0, pressed, x, y) -> mx <- x; my <- y; dispatch (if pressed then Down else Up) x y; win.RequestRedraw()
+        | MouseButton(0, pressed, x, y) ->
+            mx <- x; my <- y; dispatch (if pressed then Down else Up) x y
+            if pressed then
+                match win with
+                | :? WaylandWindow as wayland -> wayland.EnableTextInput(int x, int y, 1, 1)
+                | _ -> ()
+            win.RequestRedraw()
         | MouseMove(x, y) ->
             mx <- x; my <- y
             let mutable dirty = false
@@ -98,13 +137,16 @@ let run (title: string) (w: int) (h: int) (root: unit -> Element) =
             match scrollHitTest rootEl mx my with
             | Some e -> (match e.OnScroll with Some h -> h (dy * 40.0); win.RequestRedraw() | None -> ())
             | None -> ()
-        | KeyDown(kc, _) ->
+        | KeyDown(kc, keysym) ->
             if kc = 50 || kc = 62 then shift <- true
             elif kc = 37 || kc = 105 then ctrl <- true
             elif kc = 64 || kc = 108 then alt <- true
             else
                 match Focus.binding with
-                | Some(v, onKey) when not ctrl ->
+                | Some(RawBinding sink) ->
+                    sink.KeyDown(kc, keysym, shift, ctrl, alt) |> ignore
+                    win.RequestRedraw()
+                | Some(TextBinding(v, onKey)) when not ctrl ->
                     let keyName =
                         match kc with
                         | 22 -> "Backspace" | 36 -> "Enter" | 9 -> "Escape" | 23 -> "Tab" | 119 -> "Delete"
@@ -120,7 +162,10 @@ let run (title: string) (w: int) (h: int) (root: unit -> Element) =
                             | _ -> ()
                         win.RequestRedraw()
                 | _ -> keyHandler.Value kc shift ctrl alt; win.RequestRedraw()
-        | KeyUp(kc, _) ->
+        | KeyUp(kc, keysym) ->
+            match Focus.binding with
+            | Some(RawBinding sink) -> sink.KeyUp(kc, keysym, shift, ctrl, alt)
+            | _ -> ()
             if kc = 50 || kc = 62 then shift <- false
             elif kc = 37 || kc = 105 then ctrl <- false
             elif kc = 64 || kc = 108 then alt <- false
@@ -132,9 +177,21 @@ let run (title: string) (w: int) (h: int) (root: unit -> Element) =
         if rw <> curW || rh <> curH then curW <- rw; curH <- rh; rootEl.NeedsLayout <- true
         rootEl.Layout(BoxConstraints.tightWH (float rw) (float rh))
         flushLayout ()
-        Clear Wisp.Theme.Palette.bg :: rootEl.Paint(0.0, 0.0)
+        let cmds = Clear Wisp.Theme.Palette.bg :: rootEl.Paint(0.0, 0.0)
+        if accelerated then
+            ensureGl rw rh
+            let backend = gl.Value
+            backend.Backend.Init rw rh
+            backend.Backend.Submit cmds
+            backend.Backend.Finish() |> ignore
+            [ Blit(backend.Readback(), vec2 0.0 0.0, 1.0) ]
+        else cmds
 
-    win.Run(onInput, onRender)
+    try win.Run(onInput, onRender)
+    finally match gl with Some backend -> backend.Destroy() | None -> ()
+
+let run title w h root = runWith false title w h root
+let runAccelerated title w h root = runWith true title w h root
 
 // ── headless screenshot (layout+paint to PNG, no window) ──
 let private writePng (fb: Framebuffer) (outPath: string) =
@@ -167,5 +224,14 @@ let shot (w: int) (h: int) (root: unit -> Element) (outPath: string) =
     rootEl.Layout(BoxConstraints.tightWH (float w) (float h))
     flushLayout ()
     let cmds = Clear Wisp.Theme.Palette.bg :: rootEl.Paint(0.0, 0.0)
-    let fb = Renderer.Scene.render (Raster.create ()) w h cmds
-    writePng fb outPath
+    writePng (Rbt.Renderer.Scene.render (Raster.create ()) w h cmds) outPath
+
+/// Same as shot, but exercises retained GLES layers and the accelerated renderer.
+let shotGl (w: int) (h: int) (root: unit -> Element) (outPath: string) =
+    Scheduler.requestFrame <- ignore
+    let mutable rootEl = Unchecked.defaultof<Element>
+    createRoot (fun _ -> rootEl <- root ()) |> ignore
+    rootEl.Layout(BoxConstraints.tightWH (float w) (float h))
+    flushLayout ()
+    let cmds = Clear Wisp.Theme.Palette.bg :: rootEl.Paint(0.0, 0.0)
+    writePng (Rbt.Renderer.Scene.render (GlBackend.create ()) w h cmds) outPath

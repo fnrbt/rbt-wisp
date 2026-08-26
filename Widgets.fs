@@ -2,7 +2,7 @@ module Wisp.Widgets
 
 // Base widgets, built on Wisp.Layout. Grown as the editor needs them.
 
-open Renderer
+open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 open Wisp.Theme
@@ -28,6 +28,10 @@ let pressable (normal: Color) (down: Color) (radius: float) (onClick: unit -> un
 let button (lbl: string) (onClick: unit -> unit) : Element =
     pressable Palette.accent Palette.accentDown Radius.md onClick
         (padding Spacing.md (text FontSize.body Palette.accentText lbl))
+
+let buttonf (label: unit -> string) (onClick: unit -> unit) : Element =
+    pressable Palette.accent Palette.accentDown Radius.md onClick
+        (padding Spacing.md (textf FontSize.body Palette.accentText false label))
 
 /// A panel surface with internal padding.
 let panel (child: Element) : Element =

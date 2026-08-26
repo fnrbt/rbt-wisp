@@ -6,7 +6,7 @@ module VideoEdit.EditorUi
 // preview screen and timeline track-well stay dark (media surfaces); the chrome is atrium glass.
 
 open System
-open Renderer
+open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 open VideoEdit

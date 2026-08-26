@@ -9,7 +9,7 @@ module Wisp.Layout
 //     whose size is fixed by its incoming constraints), so only that subtree re-lays-out — never the
 //     whole tree. `layoutPassCount` makes this observable for tests.
 
-open Renderer
+open Rbt.Renderer
 open Wisp.Reactive
 
 // ── geometry ─────────────────────────────────────────────
@@ -96,18 +96,33 @@ let flushLayout () =
         for n in nodes do
             if n.NeedsLayout then n.Layout n.LastConstraints
 
-/// Text-input focus registry (one focused input at a time). The host routes character keys to the
-/// focused input's value signal; widgets read `currentId` (a signal) to show a caret reactively.
+/// Raw focus target for high-throughput widgets such as terminals and editors.
+type IRawInputSink =
+    abstract KeyDown: keycode:int * keysym:uint32 * shift:bool * ctrl:bool * alt:bool -> bool
+    abstract KeyUp: keycode:int * keysym:uint32 * shift:bool * ctrl:bool * alt:bool -> unit
+    abstract TextInput: string -> unit
+    abstract Blur: unit -> unit
+
+type FocusBinding =
+    | TextBinding of Signal<string> * (string -> bool -> bool)
+    | RawBinding of IRawInputSink
+
 module Focus =
     let currentId = signal 0
-    /// (value signal, key handler). The handler gets a key name (a character, or "Enter"/"Escape"/
-    /// "Backspace"/"ArrowLeft"/… ) plus shift, and returns true if it consumed the key (the host then
-    /// skips default text editing).
-    let mutable binding: (Signal<string> * (string -> bool -> bool)) option = None
+    let mutable binding: FocusBinding option = None
     let mutable private nextId = 0
     let newId () = nextId <- nextId + 1; nextId
-    let focus (id: int) (v: Signal<string>) (onKey: string -> bool -> bool) = binding <- Some(v, onKey); currentId.Value <- id
-    let blur () = binding <- None; currentId.Value <- 0
+    let focus (id: int) (v: Signal<string>) (onKey: string -> bool -> bool) =
+        binding <- Some(TextBinding(v, onKey))
+        currentId.Value <- id
+    let focusRaw (id: int) (sink: IRawInputSink) =
+        match binding with Some(RawBinding old) when not (obj.ReferenceEquals(old, sink)) -> old.Blur() | _ -> ()
+        binding <- Some(RawBinding sink)
+        currentId.Value <- id
+    let blur () =
+        match binding with Some(RawBinding sink) -> sink.Blur() | _ -> ()
+        binding <- None
+        currentId.Value <- 0
     let isFocused (id: int) = currentId.Value = id
 
 // ── fonts ────────────────────────────────────────────────
@@ -117,8 +132,8 @@ module Font =
         match cache.TryGetValue path with
         | true, f -> f
         | _ -> let f = Text.loadFontFile path in cache.[path] <- f; f
-    let regular () = load "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
-    let bold () = load "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
+    let regular () = load "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    let bold () = load "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 // ── element construction helper ──────────────────────────
 let private mk (children: Element list) layoutFn paintFn : Element =
@@ -197,6 +212,7 @@ let sizedBox (w: float) (h: float) (child: Element) : Element =
             child.X <- 0.0; child.Y <- 0.0
             e.Size <- BoxConstraints.constrain c { W = w; H = h })
         (fun e x y -> child.Paint(x, y))
+
 
 let padding (p: float) (child: Element) : Element =
     mk [ child ]
@@ -518,6 +534,37 @@ let show (cond: unit -> bool) (render: unit -> Element) : Element =
                 d (); container.Children.Clear(); child <- None
                 markNeedsLayout container
             | _ -> ())
+        |> ignore)
+    |> ignore
+    container
+
+/// Render exactly one keyed child from a reactive value. Replaces and disposes the
+/// subtree only when the key changes; ordinary signal updates stay inside that subtree.
+let switchBy (value: unit -> 'a) (key: 'a -> 'k) (render: 'a -> Element) : Element =
+    let container =
+        mk [] (fun e c ->
+                  if e.Children.Count > 0 then
+                      let child = e.Children.[0]
+                      child.Layout c; child.X <- 0.0; child.Y <- 0.0; e.Size <- child.Size
+                  else e.Size <- { W = c.MinW; H = c.MinH })
+              (fun e x y -> e.Children |> Seq.collect (fun child -> child.Paint(x, y)) |> List.ofSeq)
+    let mutable current: ('k * Element * (unit -> unit)) option = None
+    createRoot (fun _ ->
+        onCleanup (fun () -> match current with Some(_, _, dispose) -> dispose () | None -> ())
+        effect (fun () ->
+            let item = value ()
+            let itemKey = key item
+            match current with
+            | Some(existing, _, _) when System.Collections.Generic.EqualityComparer<'k>.Default.Equals(existing, itemKey) -> ()
+            | previous ->
+                match previous with Some(_, _, dispose) -> dispose () | None -> ()
+                container.Children.Clear()
+                let mutable child = Unchecked.defaultof<Element>
+                let dispose = createDetachedRoot (fun stop -> child <- render item; stop)
+                child.Parent <- Some container
+                container.Children.Add child
+                current <- Some(itemKey, child, dispose)
+                markNeedsLayout container)
         |> ignore)
     |> ignore
     container

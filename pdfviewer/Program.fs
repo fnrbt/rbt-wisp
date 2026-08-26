@@ -4,7 +4,7 @@ open System
 open System.IO
 open System.Diagnostics
 open FsPdf
-open Renderer
+open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 
@@ -32,7 +32,7 @@ let private shotGl (w: int) (h: int) (root: unit -> Element) (outPath: string) =
     rootEl.Layout(BoxConstraints.tightWH (float w) (float h))
     flushLayout ()
     let cmds = Clear Color.black :: rootEl.Paint(0.0, 0.0)
-    writePng (Renderer.Scene.render (GlBackend.create ()) w h cmds) outPath
+    writePng (Rbt.Renderer.Scene.render (GlBackend.create ()) w h cmds) outPath
 
 [<EntryPoint>]
 let main argv =
