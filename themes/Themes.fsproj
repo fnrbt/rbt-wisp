@@ -8,7 +8,6 @@
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../Wisp.fsproj" />
-    <ProjectReference Include="../../renderer/Rbt.Renderer.fsproj" />
+    <ProjectReference Include="../Rbt.Wisp.fsproj" />
   </ItemGroup>
 </Project>

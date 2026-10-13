@@ -20,7 +20,6 @@
     <PackageReference Include="FSharp.Compiler.Service" Version="43.10.103" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../Wisp.fsproj" />
-    <ProjectReference Include="../../renderer/Rbt.Renderer.fsproj" />
+    <ProjectReference Include="../Rbt.Wisp.fsproj" />
   </ItemGroup>
 </Project>

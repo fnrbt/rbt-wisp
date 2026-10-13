@@ -12,7 +12,8 @@
     <Compile Include="Host.fs" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../rbt-renderer/Rbt.Renderer.fsproj" />
-    <ProjectReference Include="../rbt-widgets/platform/Platform.fsproj" />
+    <!-- The renderer and the window platform come from the package registry. -->
+    <PackageReference Include="Rbt.Renderer" Version="0.1.4" />
+    <PackageReference Include="Rbt.Widgets.Platform" Version="0.1.2" />
   </ItemGroup>
 </Project>
