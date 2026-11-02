@@ -14,6 +14,6 @@
   <ItemGroup>
     <!-- The renderer and the window platform come from the package registry. -->
     <PackageReference Include="Rbt.Renderer" Version="0.1.4" />
-    <PackageReference Include="Rbt.Widgets.Platform" Version="0.1.2" />
+    <PackageReference Include="Rbt.Widgets.Platform" Version="0.2.0" />
   </ItemGroup>
 </Project>
