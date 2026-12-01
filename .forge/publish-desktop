@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack and publish the self-contained PDF viewer archive to NuGet."""
+"""Pack and publish the PDF viewer archive to NuGet."""
 import html
 import json
 import os
@@ -37,9 +37,15 @@ def main():
 def package(work, output, archive, version, sha):
     project = work / f"{PACKAGE_ID}.csproj"
     readme = work / "README.txt"
-    readme.write_text(f"Linux x86-64 application archive: tools/{archive.name}\nExtract it with: tar xzf {archive.name}\nRun PdfViewer inside the extracted directory with a PDF file as its argument. A graphical Linux session is required.\n", encoding="utf-8")
+    readme.write_text(
+        f"Linux x86-64 application archive: tools/{archive.name}\n"
+        "Requires the .NET 10 runtime for Linux x86-64 and a graphical Linux session.\n"
+        f"From the tools directory, extract it with: tar xzf {archive.name}\n"
+        f"Run the viewer: ./{archive.name.removesuffix('.tar.gz')}/PdfViewer /path/to/file.pdf\n",
+        encoding="utf-8",
+    )
     project.write_text(f'''<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><TargetFramework>net10.0</TargetFramework><PackageId>{PACKAGE_ID}</PackageId><Version>{html.escape(version)}</Version><Authors>Rbt</Authors><Description>Self-contained Linux x86-64 PDF viewer.</Description><IncludeBuildOutput>false</IncludeBuildOutput><EnableDefaultItems>false</EnableDefaultItems><RepositoryType>git</RepositoryType><RepositoryCommit>{html.escape(sha)}</RepositoryCommit></PropertyGroup>
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><PackageId>{PACKAGE_ID}</PackageId><Version>{html.escape(version)}</Version><Authors>Rbt</Authors><Description>Linux x86-64 PDF viewer. Requires the .NET 10 runtime.</Description><IncludeBuildOutput>false</IncludeBuildOutput><EnableDefaultItems>false</EnableDefaultItems><RepositoryType>git</RepositoryType><RepositoryCommit>{html.escape(sha)}</RepositoryCommit></PropertyGroup>
   <ItemGroup><None Include="{html.escape(str(archive))}" Pack="true" PackagePath="tools/"/><None Include="{html.escape(str(readme))}" Pack="true" PackagePath="tools/"/></ItemGroup>
 </Project>''', encoding="utf-8")
     subprocess.run(["dotnet", "pack", str(project), "-c", "Release", "-o", str(output)], check=True)
