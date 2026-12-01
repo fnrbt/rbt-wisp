@@ -1,6 +1,7 @@
 module Wisp.Tests
 
 open Wisp.Reactive
+open Wisp.Layout
 
 let mutable passed = 0
 let mutable failed = 0
@@ -96,6 +97,35 @@ let main _ =
         effect (fun () -> incr runs; untrack (fun () -> a.Value) |> ignore) |> ignore
         a.Value <- 1
         check "untrack read does not subscribe" (runs.Value = 1))
+
+    // Dirty layout and explicit paint requests must stay with their owning root.
+    (   let a, b, child = Element(), Element(), Element()
+        let mutable paintsA, paintsB, fallback = 0, 0, 0
+        a.OnInvalidate <- Some(fun () -> paintsA <- paintsA + 1)
+        b.OnInvalidate <- Some(fun () -> paintsB <- paintsB + 1)
+        Scheduler.requestFrame <- fun () -> fallback <- fallback + 1
+        child.Parent <- Some a
+        a.Children.Add child
+        a.Layout(BoxConstraints.tightWH 10. 10.)
+        b.Layout(BoxConstraints.tightWH 10. 10.)
+        child.Layout(BoxConstraints.tightWH 1. 1.)
+        markNeedsLayout child
+        requestPaint b
+        check "independent roots receive only their own invalidations" (paintsA = 1 && paintsB = 1 && fallback = 0)
+        flushLayout ()
+        child.Parent <- None
+        requestPaint child
+        check "unowned paint uses standalone scheduler" (fallback = 1)
+        Scheduler.requestFrame <- ignore)
+
+    (   let visible = signal true
+        let container = show (fun () -> visible.Value) Element
+        container.Layout(BoxConstraints.tightWH 10. 10.)
+        let child = container.Children.[0]
+        markNeedsLayout child
+        visible.Value <- false
+        check "removed child cannot leave a dirty boundary" (child.Parent.IsNone && not (Scheduler.Dirty.Contains child))
+        flushLayout ())
 
     printfn ""
     printfn "Wisp.Reactive: %d passed, %d failed" passed failed

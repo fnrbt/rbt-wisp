@@ -2,6 +2,7 @@
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0</TargetFramework>
+    <FSharpCoreImplicitPackageVersion>10.1.403</FSharpCoreImplicitPackageVersion>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Reactive.fs" />
@@ -9,11 +10,11 @@
     <Compile Include="Theme.fs" />
     <Compile Include="Widgets.fs" />
     <Compile Include="Atrium.fs" />
+    <Compile Include="Keyboard.fs" />
     <Compile Include="Host.fs" />
   </ItemGroup>
   <ItemGroup>
-    <!-- The renderer and the window platform come from the package registry. -->
-    <PackageReference Include="Rbt.Renderer" Version="0.1.4" />
-    <PackageReference Include="Rbt.Widgets.Platform" Version="0.2.0" />
+    <PackageReference Include="Rbt.Platform" Version="0.1.0" />
+    <PackageReference Include="Rbt.Renderer" Version="0.1.17" />
   </ItemGroup>
 </Project>

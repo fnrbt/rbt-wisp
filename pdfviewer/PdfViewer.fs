@@ -5,15 +5,15 @@ module PdfViewer
 // (`dyn` for structure, `textf`/`backgroundf` for properties, ephemeral overlays drawn in `canvasAt`
 // paint reading signals); `scrollWith` → `scrollArea`; the pulldown → a Wisp hover-follow menu bar;
 // `Focus`/`KeyHandler`/`TextInput` → Wisp's focus + `textInputId`. The UI-agnostic page render core
-// (`PdfRender.renderPage`, FsPdf) is reused unchanged.
+// comes from Rbt.Pdf.Render.
 
 open System
-open FsPdf
+open Rbt.Pdf
 open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout
 open Wisp.Widgets
-open PdfRender.Render
+open Rbt.Pdf.Render.Render
 
 // Skin the viewer with the shared atrium chrome (same theme system as the image editor; switch with
 // WISP_THEME=graphite). `Ui.*` = `Wisp.Atrium.*`.
@@ -43,7 +43,7 @@ type PageRenderCache() =
         let key = (pageNum, scale)
         match cache.TryGetValue key with
         | true, r -> Some r
-        | _ -> match renderPage doc pageNum scale with Some r -> cache.[key] <- r; Some r | None -> None
+        | _ -> match renderPage (RenderOptions.native ()) doc pageNum scale with Some r -> cache.[key] <- r; Some r | None -> None
 
 // ── text lines (space heuristics) — pure ────────────────
 type TextLine = { Chars: CharBox[]; Y: float; Height: float }
@@ -606,15 +606,13 @@ let keyHandler (state: ViewerState) (kc: int) (shift: bool) (ctrl: bool) (_alt: 
     | _ -> ()
 
 // ── main view ───────────────────────────────────────────
-let view (doc: PdfDocument) (filename: string) : Element =
-    let state = createState doc
+let viewWithState (state: ViewerState) (filename: string) : Element =
     let menus = buildMenus state
     // re-search when the query or page changes while the search bar is open
     effect (fun () ->
         state.Search.Query.Value |> ignore
         state.CurrentPage.Value |> ignore
         if state.Search.Active.Peek() then searchCurrentPage state) |> ignore
-    Wisp.Host.keyHandler.Value <- keyHandler state
     stack [
         Ui.windowSurface
             (columnA MStart CStretch 0.0 [
@@ -637,3 +635,8 @@ let view (doc: PdfDocument) (filename: string) : Element =
             ])
         Ui.menuOverlay state.MenuOpen menus
     ]
+
+let view (doc: PdfDocument) (filename: string) : Element =
+    let state = createState doc
+    Wisp.Host.keyHandler.Value <- keyHandler state
+    viewWithState state filename

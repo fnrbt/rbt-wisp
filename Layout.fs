@@ -37,6 +37,8 @@ type CrossAxis = CStart | CCenter | CEnd | CStretch
 // ── the retained element ─────────────────────────────────
 type Element() =
     member val Parent: Element option = None with get, set
+    /// Optional owner-specific repaint callback; inherited by descendants.
+    member val OnInvalidate: (unit -> unit) option = None with get, set
     member val Children: ResizeArray<Element> = ResizeArray() with get
     member val X = 0.0 with get, set     // offset within parent
     member val Y = 0.0 with get, set
@@ -51,6 +53,12 @@ type Element() =
     /// Emit draw commands; (x,y) is this element's absolute top-left.
     member val PaintFn: Element -> float -> float -> Cmd list = (fun _ _ _ -> []) with get, set
     member val OnPointer: (PointerKind -> float -> float -> unit) option = None with get, set
+    member val OnContextMenu: (float -> float -> unit) option = None with get, set
+    /// Window-local accelerators. Later-painted children get first refusal.
+    member val OnPreviewKeyDown: (int -> uint32 -> bool -> bool -> bool -> bool) option = None with get, set
+    member val BlocksPreviewBehind = false with get, set
+    /// Focus id and a traversal action; returns false for a disabled control.
+    member val TabFocus: (int * (unit -> bool)) option = None with get, set
     member val OnScroll: (float -> unit) option = None with get, set
     member val OnHover: (bool -> unit) option = None with get, set
 
@@ -78,15 +86,30 @@ and Scheduler =
 let layoutPasses () = Scheduler.layoutPassCount
 let resetLayoutPasses () = Scheduler.layoutPassCount <- 0
 
+/// Request paint from the nearest owning element, or the standalone host.
+let rec requestPaint (e: Element) =
+    match e.OnInvalidate, e.Parent with
+    | Some invalidate, _ -> invalidate ()
+    | None, Some parent -> requestPaint parent
+    | None, None -> Scheduler.requestFrame ()
+
+/// Forget dirty boundaries belonging to a subtree that is leaving its parent.
+let rec private detach (e: Element) =
+    Scheduler.Dirty.Remove e |> ignore
+    for child in e.Children do detach child
+    e.Parent <- None
+
 /// Mark an element needing layout; bubble to the nearest relayout boundary (or root), schedule it.
-let rec markNeedsLayout (e: Element) =
-    if not e.NeedsLayout then
-        e.NeedsLayout <- true
-        if e.IsBoundary || e.Parent.IsNone then
-            Scheduler.Dirty.Add e |> ignore
-            Scheduler.requestFrame ()
-        else
-            markNeedsLayout e.Parent.Value
+let markNeedsLayout (e: Element) =
+    let rec mark (node: Element) =
+        if not node.NeedsLayout then
+            node.NeedsLayout <- true
+            if node.IsBoundary || node.Parent.IsNone then
+                Scheduler.Dirty.Add node |> ignore
+                requestPaint e
+            else
+                mark node.Parent.Value
+    mark e
 
 /// Re-lay-out all dirty boundaries (each with its cached constraints — stable for a boundary).
 let flushLayout () =
@@ -102,6 +125,10 @@ type IRawInputSink =
     abstract KeyUp: keycode:int * keysym:uint32 * shift:bool * ctrl:bool * alt:bool -> unit
     abstract TextInput: string -> unit
     abstract Blur: unit -> unit
+
+/// Raw sinks that consume physical key events instead of compositor IME commits.
+type IPhysicalKeySink =
+    inherit IRawInputSink
 
 type FocusBinding =
     | TextBinding of Signal<string> * (string -> bool -> bool)
@@ -440,19 +467,133 @@ let stack (children: Element list) : Element =
                 ch.X <- 0.0; ch.Y <- 0.0)
         (fun e x y -> e.Children |> Seq.collect (fun ch -> ch.Paint(x, y)) |> List.ofSeq)
 
+/// Posts one root-level overlay at a time. Placement receives the anchor and popup
+/// sizes and returns the popup origin relative to the anchor; the host clamps it
+/// to the viewport. Content is laid out loosely against the viewport before placement.
+type AnchoredOverlays =
+    { Post: Element -> Element -> (Size -> Size -> struct (float * float)) -> (unit -> unit) -> unit
+      /// Match the anchor's width. Open below if it fits, otherwise above or in the larger space.
+      PostBelow: Element -> Element -> (unit -> unit) -> unit
+      Dismiss: Element -> unit
+      /// Translate coordinates captured by the anchor into the active popup.
+      PopupPoint: Element -> float -> float -> struct (float * float) voption }
+
+type private OverlayPlacement =
+    | Offset of (Size -> Size -> struct (float * float))
+    | BelowAnchor
+
+/// A finite viewport with a topmost paint and input layer. A press outside the
+/// active overlay is consumed and dismisses it without activating the page behind it.
+let anchoredOverlayHost (build: AnchoredOverlays -> Element) : Element =
+    let root, layer = Element(), Element()
+    let mutable active = ValueNone
+    let rec locate (e: Element) x y =
+        if obj.ReferenceEquals(e, root) then ValueSome(struct (x,y))
+        else
+            match e.Parent with
+            | Some p -> locate p (x+e.X) (y+e.Y)
+            | None -> ValueNone
+    let dismiss () =
+        match active with
+        | ValueSome(struct (_, (popup: Element), _, onDismiss)) ->
+            active <- ValueNone
+            layer.Children.Clear()
+            popup.Parent <- None
+            layer.Layout(BoxConstraints.tightWH 0. 0.)
+            onDismiss ()
+            requestPaint root
+        | ValueNone -> ()
+    let position () =
+        match active with
+        | ValueSome(struct (anchor: Element, popup: Element, place, _)) ->
+            let w,h = root.Size.W, root.Size.H
+            match locate anchor 0. 0. with
+            | ValueSome(struct (x,y)) when anchor.Size.W > 0. && anchor.Size.H > 0. &&
+                                          x < w && y < h && x+anchor.Size.W > 0. && y+anchor.Size.H > 0. ->
+                if layer.Size <> root.Size then layer.Layout(BoxConstraints.tight root.Size)
+                let struct (dx,dy) =
+                    match place with
+                    | Offset offset ->
+                        popup.Layout(BoxConstraints.loose w h)
+                        offset anchor.Size popup.Size
+                    | BelowAnchor ->
+                        let below = max 0. (floor (h-y-anchor.Size.H))
+                        let above = max 0. (floor y)
+                        let width = min (floor w) (round anchor.Size.W)
+                        popup.Layout { BoxConstraints.loose width (max below above) with MinW = width }
+                        struct (0., if popup.Size.H <= below then anchor.Size.H else -popup.Size.H)
+                popup.X <- max 0. (min (floor (w-popup.Size.W)) (round (x+dx)))
+                popup.Y <- max 0. (min (floor (h-popup.Size.H)) (round (y+dy)))
+            | _ -> dismiss ()
+        | ValueNone -> ()
+    let post anchor (popup: Element) place onDismiss =
+        dismiss ()
+        active <- ValueSome(struct (anchor, popup, place, onDismiss))
+        popup.Parent <- Some layer
+        layer.Children.Add popup
+        position ()
+        requestPaint root
+    let controller =
+        { Post = fun anchor popup place onDismiss -> post anchor popup (Offset place) onDismiss
+          PostBelow = fun anchor popup onDismiss -> post anchor popup BelowAnchor onDismiss
+          Dismiss = fun anchor ->
+              match active with
+              | ValueSome(struct (current, _, _, _)) when obj.ReferenceEquals(anchor, current) -> dismiss ()
+              | _ -> ()
+          PopupPoint = fun anchor x y ->
+              match active with
+              | ValueSome(struct (current, popup, _, _)) when obj.ReferenceEquals(anchor, current) ->
+                  match locate anchor 0. 0. with
+                  | ValueSome(struct (ax,ay)) -> ValueSome(struct (ax+x-popup.X, ay+y-popup.Y))
+                  | ValueNone -> ValueNone
+              | _ -> ValueNone }
+    let client = build controller
+    for child in [client; layer] do
+        child.Parent <- Some root
+        root.Children.Add child
+    layer.OnPointer <- Some(fun kind _ _ -> if kind = Down then dismiss ())
+    layer.OnContextMenu <- Some(fun _ _ -> dismiss ())
+    layer.OnHover <- Some ignore
+    layer.OnScroll <- Some ignore
+    root.LayoutFn <- fun e c ->
+        e.Size <- { W = c.MaxW; H = c.MaxH }
+        client.X <- 0.; client.Y <- 0.
+        client.Layout(BoxConstraints.tight e.Size)
+        position ()
+    root.PaintFn <- fun _ x y ->
+        let body = client.Paint(x,y)
+        // A scroll viewport may move the anchor while painting the page.
+        position ()
+        match active with
+        | ValueSome(struct (_, popup, _, _)) -> body @ popup.Paint(x,y)
+        | ValueNone -> body
+    onCleanup dismiss
+    root
+
 // ── input hit-testing ────────────────────────────────────
-let rec private hitRec (e: Element) (ax: float) (ay: float) (px: float) (py: float)
+let rec private hitRec accepts (e: Element) (ax: float) (ay: float) (px: float) (py: float)
                        (acc: (Element * float * float) option) =
     let mutable best = acc
     if px >= ax && px < ax + e.Size.W && py >= ay && py < ay + e.Size.H then
-        if e.OnPointer.IsSome then best <- Some(e, px - ax, py - ay)
+        if accepts e then best <- Some(e, px - ax, py - ay)
         for ch in e.Children do
-            best <- hitRec ch (ax + ch.X) (ay + ch.Y) px py best
+            best <- hitRec accepts ch (ax + ch.X) (ay + ch.Y) px py best
     best
 
 /// Deepest element with a pointer handler under (px,py), with point local to that element.
 let hitTest (root: Element) (px: float) (py: float) : (Element * float * float) option =
-    hitRec root root.X root.Y px py None
+    hitRec (fun e -> e.OnPointer.IsSome) root root.X root.Y px py None
+
+/// Bubble from the topmost input target; a popup must not open a menu behind itself.
+let dispatchContextMenu (root: Element) px py =
+    let rec bubble (e: Element) x y =
+        match e.OnContextMenu, e.Parent with
+        | Some f, _ -> f x y
+        | None, Some p -> bubble p (x + e.X) (y + e.Y)
+        | None, None -> ()
+    match hitRec (fun e -> e.OnContextMenu.IsSome || e.OnPointer.IsSome) root root.X root.Y px py None with
+    | Some(e,x,y) -> bubble e x y
+    | None -> ()
 
 let rec private hoverRec (e: Element) (ax: float) (ay: float) (px: float) (py: float) (acc: (bool -> unit) option) =
     let mutable best = acc
@@ -484,12 +625,16 @@ let forEachCol (gap: float) (cross: CrossAxis) (items: unit -> 'a list) (key: 'a
     let container = columnA MStart cross gap []
     let current = System.Collections.Generic.Dictionary<'k, Element * (unit -> unit)>()
     createRoot (fun _ ->
-        onCleanup (fun () -> for kv in current.Values do (snd kv) ())
+        onCleanup (fun () -> for e, dispose in current.Values do detach e; dispose ())
         effect (fun () ->
             let list = items ()
             let live = System.Collections.Generic.HashSet<'k>(list |> List.map key)
             for k in [ for kv in current -> kv.Key ] do
-                if not (live.Contains k) then (snd current.[k]) (); current.Remove k |> ignore
+                if not (live.Contains k) then
+                    let e, dispose = current.[k]
+                    detach e
+                    dispose ()
+                    current.Remove k |> ignore
             let kids = ResizeArray<Element>()
             for item in list do
                 let k = key item
@@ -520,7 +665,7 @@ let show (cond: unit -> bool) (render: unit -> Element) : Element =
               (fun e x y -> e.Children |> Seq.collect (fun ch -> ch.Paint(x, y)) |> List.ofSeq)
     let mutable child: (Element * (unit -> unit)) option = None
     createRoot (fun _ ->
-        onCleanup (fun () -> match child with Some(_, d) -> d () | None -> ())
+        onCleanup (fun () -> match child with Some(e, d) -> detach e; d () | None -> ())
         effect (fun () ->
             match cond (), child with
             | true, None ->
@@ -530,8 +675,8 @@ let show (cond: unit -> bool) (render: unit -> Element) : Element =
                 container.Children.Add e
                 child <- Some(e, d)
                 markNeedsLayout container
-            | false, Some(_, d) ->
-                d (); container.Children.Clear(); child <- None
+            | false, Some(e, d) ->
+                detach e; d (); container.Children.Clear(); child <- None
                 markNeedsLayout container
             | _ -> ())
         |> ignore)
@@ -550,14 +695,14 @@ let switchBy (value: unit -> 'a) (key: 'a -> 'k) (render: 'a -> Element) : Eleme
               (fun e x y -> e.Children |> Seq.collect (fun child -> child.Paint(x, y)) |> List.ofSeq)
     let mutable current: ('k * Element * (unit -> unit)) option = None
     createRoot (fun _ ->
-        onCleanup (fun () -> match current with Some(_, _, dispose) -> dispose () | None -> ())
+        onCleanup (fun () -> match current with Some(_, e, dispose) -> detach e; dispose () | None -> ())
         effect (fun () ->
             let item = value ()
             let itemKey = key item
             match current with
             | Some(existing, _, _) when System.Collections.Generic.EqualityComparer<'k>.Default.Equals(existing, itemKey) -> ()
             | previous ->
-                match previous with Some(_, _, dispose) -> dispose () | None -> ()
+                match previous with Some(_, e, dispose) -> detach e; dispose () | None -> ()
                 container.Children.Clear()
                 let mutable child = Unchecked.defaultof<Element>
                 let dispose = createDetachedRoot (fun stop -> child <- render item; stop)
@@ -586,10 +731,13 @@ let dyn (key: unit -> 'k) (render: unit -> Element) : Element =
               (fun e x y -> e.Children |> Seq.collect (fun ch -> ch.Paint(x, y)) |> List.ofSeq)
     let mutable cur: (unit -> unit) option = None
     createRoot (fun _ ->
-        onCleanup (fun () -> match cur with Some d -> d () | None -> ())
+        onCleanup (fun () ->
+            for e in container.Children do detach e
+            match cur with Some d -> d () | None -> ())
         effect (fun () ->
             key () |> ignore                       // subscribe to the key's signals
             (match cur with Some d -> d () | None -> ())
+            for e in container.Children do detach e
             container.Children.Clear()
             let mutable e = Unchecked.defaultof<Element>
             let d = createDetachedRoot (fun disp -> e <- render (); disp)

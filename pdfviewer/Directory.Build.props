@@ -1,0 +1,5 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Rbt.Wisp.PdfView'">
+    <BaseIntermediateOutputPath>obj/PdfView/</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

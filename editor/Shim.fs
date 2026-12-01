@@ -6,15 +6,15 @@ module Editor.Shim
 
 open System.Collections.Generic
 
-/// Monotonic seconds since process start (replaces Composit's `Rbt.Widgets.Platform.now`).
+/// Monotonic seconds since process start.
 let private sw = System.Diagnostics.Stopwatch.StartNew()
 let now () : float = sw.Elapsed.TotalSeconds
 
 /// Request a UI repaint. The host wires this to Wisp's scheduler (marshalled onto the UI thread).
 let mutable requestRedraw : unit -> unit = ignore
 
-// One-shot timers (replaces Composit's `Rbt.Widgets.Platform.setTimeout`/`clearTimeout`). The callback fires on a
-// thread-pool thread; callers already do their heavy work on the pool and only touch signals + redraw.
+// One-shot timers fire on a thread-pool thread; callers do heavy work there
+// and only touch signals + redraw.
 let private gate = obj ()
 let private timers = Dictionary<int, System.Threading.Timer>()
 let mutable private nextId = 1

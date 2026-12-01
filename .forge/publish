@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and publish Rbt.Wisp to the Forge registry.
+"""Build and publish Rbt.Wisp and its optional Tk control library to the Forge registry.
 
 Runs inside the Forge publish-action shell as the sole checkout. The renderer
 and the window platform are PackageReferences and restore through the sandbox
@@ -26,6 +26,8 @@ from pathlib import Path
 # (publisher prefix, project), in dependency order.
 PROJECTS = [
     ("Rbt.Wisp", "Rbt.Wisp.fsproj"),
+    ("Rbt.Wisp", "pdfviewer/Rbt.Wisp.PdfView.fsproj"),
+    ("Rbt.Wisp", "tk86/Rbt.Wisp.Tk86.fsproj"),
 ]
 
 

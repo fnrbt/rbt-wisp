@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="FormsParity.fs" />
+    <Compile Include="WorkspaceParity.fs" />
+    <Compile Include="EditorsParity.fs" />
+    <Compile Include="MenusParity.fs" />
+    <Compile Include="TreeParity.fs" />
+    <Compile Include="ComboParity.fs" />
+    <Compile Include="PickerParity.fs" />
+    <Compile Include="Program.fs" />
+    <ProjectReference Include="../Rbt.Wisp.Tk86.fsproj" />
+  </ItemGroup>
+</Project>

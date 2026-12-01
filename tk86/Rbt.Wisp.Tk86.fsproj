@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Description>Classic Tk 8.6.17 X11 control skin for retained Wisp elements</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Raster.fs" />
+    <Compile Include="Button.fs" />
+    <Compile Include="Entry.fs" />
+    <Compile Include="Controls.fs" />
+    <Compile Include="Surfaces.fs" />
+    <Compile Include="Forms.fs" />
+    <Compile Include="Workspace.fs" />
+    <Compile Include="Menus.fs" />
+    <Compile Include="Editors.fs" />
+    <Compile Include="Tree.fs" />
+    <Compile Include="Combo.fs" />
+    <Compile Include="FilePicker.fs" />
+    <ProjectReference Include="../Rbt.Wisp.fsproj" />
+    <None Update="LICENSE-Tk" Pack="true" PackagePath="" />
+  </ItemGroup>
+</Project>
