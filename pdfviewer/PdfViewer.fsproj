@@ -10,4 +10,8 @@
   <ItemGroup>
     <ProjectReference Include="Rbt.Wisp.PdfView.fsproj" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageDownload Include="Rbt.Renderer.Core" Version="[0.1.17]" />
+    <None Include="$([MSBuild]::EnsureTrailingSlash('$(NuGetPackageRoot)'))rbt.renderer.core/0.1.17/assets/NotoSans-Regular.ttf" Link="NotoSans-Regular.ttf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
