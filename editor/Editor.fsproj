@@ -6,18 +6,17 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Shim.fs" />
-    <!-- UI-agnostic core reused in place from ../../editor -->
-    <Compile Include="../../editor/Rope.fs" />
-    <Compile Include="../../editor/TextTransform.fs" />
+    <Compile Include="Rope.fs" />
+    <Compile Include="TextTransform.fs" />
     <Compile Include="FSharpService.fs" />
-    <Compile Include="../../editor/FSharpSyntax.fs" />
+    <Compile Include="FSharpSyntax.fs" />
     <Compile Include="EditorState.fs" />
-    <Compile Include="../../editor/KeyMap.fs" />
+    <Compile Include="KeyMap.fs" />
     <Compile Include="EditorView.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="FSharp.Compiler.Service" Version="43.10.103" />
+    <PackageReference Include="FSharp.Compiler.Service" Version="43.12.403" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Rbt.Wisp.fsproj" />

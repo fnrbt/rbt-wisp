@@ -3,7 +3,7 @@ module PdfViewerApp
 open System
 open System.IO
 open System.Diagnostics
-open FsPdf
+open Rbt.Pdf
 open Rbt.Renderer
 open Wisp.Reactive
 open Wisp.Layout

@@ -1,0 +1,21 @@
+"""name, widget, active, pressed, focused, disabled, selected, selection"""
+CASES = [
+    ("radio_off", "forms-radio", 0, 0, 0, 0, 0, 0),
+    ("radio_selected", "forms-radio", 0, 0, 0, 0, 1, 0),
+    ("radio_active", "forms-radio", 1, 0, 0, 0, 1, 0),
+    ("radio_disabled", "forms-radio", 0, 0, 0, 1, 1, 0),
+    ("radio_focus", "forms-radio", 0, 0, 1, 0, 1, 0),
+    ("option_menu", "forms-select", 0, 0, 0, 0, 0, 0),
+    ("option_menu_active", "forms-select", 1, 0, 0, 0, 0, 0),
+    ("option_menu_disabled", "forms-select", 0, 0, 0, 1, 0, 0),
+    ("option_menu_open", "forms-select", 0, 0, 1, 0, 1, 0),
+    ("spin", "forms-spin", 0, 0, 0, 0, 0, 0),
+    ("spin_focus", "forms-spin", 0, 0, 1, 0, 0, 0),
+    ("spin_disabled", "forms-spin", 0, 0, 0, 1, 0, 0),
+    ("spin_arrow_held", "forms-spin", 0, 0, 0, 0, 1, 0),
+    ("scale_quarter", "forms-scale", 0, 0, 0, 0, 0, 0),
+    ("scale_end_focus", "forms-scale", 0, 0, 1, 0, 1, 0),
+    ("scale_active", "forms-scale", 1, 0, 0, 0, 0, 0),
+    ("color_swatch", "forms-color", 0, 0, 0, 0, 0, 0),
+    ("color_swatch_focus", "forms-color", 0, 0, 1, 0, 0, 0),
+]

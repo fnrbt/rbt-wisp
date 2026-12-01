@@ -9,17 +9,20 @@ open System.IO
 open System.Diagnostics
 open System.Runtime.InteropServices
 open Rbt.Renderer
-open Rbt.Widgets.Platform
-open Rbt.Widgets.Platform.X11Window
-open Rbt.Widgets.Platform.WaylandWindow
+open Rbt.Platform
+open Rbt.Platform.X11Window
+open Rbt.Platform.WaylandWindow
 open Wisp.Reactive
 open Wisp.Layout
 
 /// App-level key handler: (keycode, shift, ctrl, alt). The app sets this before `run`.
 let keyHandler : (int -> bool -> bool -> bool -> unit) ref = ref (fun _ _ _ _ -> ())
 
+/// Whether the hosted window currently has keyboard focus.
+let windowFocused = signal true
+
 /// Marshal a callback onto the UI/event-loop thread (for background work — e.g. async rendering).
-/// Defaults to running inline (headless); `run` wires it to the window's timer queue.
+/// Defaults to running inline (headless); window hosts drain posts on the UI thread.
 let uiPost : ((unit -> unit) -> unit) ref = ref (fun f -> f ())
 
 /// Schedule a callback on the UI thread after `ms` (for animation pumps driven on-thread, so the
@@ -29,32 +32,9 @@ let setTimeout : (int -> (unit -> unit) -> unit) ref = ref (fun _ f -> f ())
 let createWindow (title: string) (w: int) (h: int) : IWindow =
     let wayland = Environment.GetEnvironmentVariable "WAYLAND_DISPLAY"
     if not (String.IsNullOrEmpty wayland) then
-        try WaylandWindow.Create(title, w, h)
-        with _ -> X11Window.Create(title, w, h)
+        WaylandWindow.Create(title, w, h)
     else X11Window.Create(title, w, h)
 
-/// Minimal keycode→character map (letters, digits, space) for text input.
-let private keyChar (kc: int) (shift: bool) : string option =
-    let l c = Some(if shift then string (System.Char.ToUpper c) else string c)
-    match kc with
-    | 24 -> l 'q' | 25 -> l 'w' | 26 -> l 'e' | 27 -> l 'r' | 28 -> l 't' | 29 -> l 'y' | 30 -> l 'u'
-    | 31 -> l 'i' | 32 -> l 'o' | 33 -> l 'p' | 38 -> l 'a' | 39 -> l 's' | 40 -> l 'd' | 41 -> l 'f'
-    | 42 -> l 'g' | 43 -> l 'h' | 44 -> l 'j' | 45 -> l 'k' | 46 -> l 'l' | 52 -> l 'z' | 53 -> l 'x'
-    | 54 -> l 'c' | 55 -> l 'v' | 56 -> l 'b' | 57 -> l 'n' | 58 -> l 'm' | 65 -> Some " "
-    | 10 -> Some "1" | 11 -> Some "2" | 12 -> Some "3" | 13 -> Some "4" | 14 -> Some "5"
-    | 15 -> Some "6" | 16 -> Some "7" | 17 -> Some "8" | 18 -> Some "9" | 19 -> Some "0"
-    | 20 -> Some(if shift then "_" else "-")
-    | 21 -> Some(if shift then "+" else "=")
-    | 34 -> Some(if shift then "{" else "[")
-    | 35 -> Some(if shift then "}" else "]")
-    | 47 -> Some(if shift then ":" else ";")
-    | 48 -> Some(if shift then "\"" else "'")
-    | 49 -> Some(if shift then "~" else "`")
-    | 51 -> Some(if shift then "|" else "\\")
-    | 59 -> Some(if shift then "<" else ",")
-    | 60 -> Some(if shift then ">" else ".")
-    | 61 -> Some(if shift then "?" else "/")
-    | _ -> None
 
 let rec private absPos (e: Element) : float * float =
     match e.Parent with
@@ -63,13 +43,18 @@ let rec private absPos (e: Element) : float * float =
 
 /// Build the root once and run the window loop. Accelerated mode keeps a persistent
 /// GLES backend; current platform windows still present its readback through SHM.
-let private runWith (accelerated: bool) (title: string) (w: int) (h: int) (root: unit -> Element) =
-    let win = createWindow title w h
+let private runWith (accelerated: bool) (win: IWindow) (w: int) (h: int) (root: unit -> Element) =
+    use symbols = new Keyboard.X11Symbols()
+    let resolve kc sym shift ctrl alt =
+        match win with
+        | :? X11Window -> symbols.Resolve(kc, sym, shift, ctrl, alt)
+        | _ -> sym
     Scheduler.requestFrame <- fun () -> win.RequestRedraw()
-    uiPost.Value <- fun f -> win.SetTimeout(0, f) |> ignore
+    // SetTimeout mutates the native event loop; it cannot be registered by a PTY reader thread.
+    let posted = System.Collections.Concurrent.ConcurrentQueue<unit -> unit>()
+    uiPost.Value <- fun f -> posted.Enqueue f; win.RequestRedraw()
     setTimeout.Value <- fun ms f -> win.SetTimeout(ms, f) |> ignore
-    let mutable rootEl = Unchecked.defaultof<Element>
-    createRoot (fun _ -> rootEl <- root ()) |> ignore
+    let rootEl, disposeRoot = createRoot (fun dispose -> root (), dispose)
     let mutable curW, curH = w, h
     let mutable captured: Element option = None
     let mutable mx, my = 0.0, 0.0
@@ -91,6 +76,7 @@ let private runWith (accelerated: bool) (title: string) (w: int) (h: int) (root:
         wayland.OnTextEvent <- Some(fun kind text _cursor ->
             if kind = "commit" && text <> "" then
                 match Focus.binding with
+                | Some(RawBinding (:? IPhysicalKeySink)) -> ()
                 | Some(RawBinding sink) -> sink.TextInput text
                 | Some(TextBinding(value, _)) -> value.Value <- value.Peek() + text
                 | None -> ()
@@ -111,14 +97,22 @@ let private runWith (accelerated: bool) (title: string) (w: int) (h: int) (root:
             if kind = Up then captured <- None
         | _ -> ()
 
+    // X11 uses button detail minus one; Wayland uses BTN_* minus BTN_LEFT.
+    let secondaryButton = match win with :? WaylandWindow -> 1 | _ -> 2
     let onInput (ev: InputEvent) =
         match ev with
         | MouseButton(0, pressed, x, y) ->
             mx <- x; my <- y; dispatch (if pressed then Down else Up) x y
             if pressed then
-                match win with
-                | :? WaylandWindow as wayland -> wayland.EnableTextInput(int x, int y, 1, 1)
+                match win, Focus.binding with
+                | (:? WaylandWindow as wayland), Some(RawBinding (:? IPhysicalKeySink)) -> wayland.DisableTextInput()
+                | (:? WaylandWindow as wayland), Some _ -> wayland.EnableTextInput(int x, int y, 1, 1)
+                | (:? WaylandWindow as wayland), None -> wayland.DisableTextInput()
                 | _ -> ()
+            win.RequestRedraw()
+        | MouseButton(b, true, x, y) when b = secondaryButton ->
+            mx <- x; my <- y
+            dispatchContextMenu rootEl x y
             win.RequestRedraw()
         | MouseMove(x, y) ->
             mx <- x; my <- y
@@ -138,9 +132,14 @@ let private runWith (accelerated: bool) (title: string) (w: int) (h: int) (root:
             | Some e -> (match e.OnScroll with Some h -> h (dy * 40.0); win.RequestRedraw() | None -> ())
             | None -> ()
         | KeyDown(kc, keysym) ->
-            if kc = 50 || kc = 62 then shift <- true
-            elif kc = 37 || kc = 105 then ctrl <- true
-            elif kc = 64 || kc = 108 then alt <- true
+            let keysym = resolve kc keysym shift ctrl alt
+            let wayland = match win with :? WaylandWindow -> true | _ -> false
+            if not wayland && (kc = 50 || kc = 62) then shift <- true
+            elif not wayland && (kc = 37 || kc = 105) then ctrl <- true
+            elif not wayland && (kc = 64 || kc = 108) then alt <- true
+            elif wayland && keysym >= 0xffe1u && keysym <= 0xffeeu then ()
+            elif Keyboard.preview rootEl kc keysym shift ctrl alt then win.RequestRedraw()
+            elif (keysym = 0xff09u || keysym = 0xfe20u) && Keyboard.traverse rootEl shift then win.RequestRedraw()
             else
                 match Focus.binding with
                 | Some(RawBinding sink) ->
@@ -148,32 +147,45 @@ let private runWith (accelerated: bool) (title: string) (w: int) (h: int) (root:
                     win.RequestRedraw()
                 | Some(TextBinding(v, onKey)) when not ctrl ->
                     let keyName =
-                        match kc with
-                        | 22 -> "Backspace" | 36 -> "Enter" | 9 -> "Escape" | 23 -> "Tab" | 119 -> "Delete"
-                        | 110 -> "Home" | 115 -> "End" | 111 -> "ArrowUp" | 116 -> "ArrowDown"
-                        | 113 -> "ArrowLeft" | 114 -> "ArrowRight"
-                        | _ -> (match keyChar kc shift with Some c -> c | None -> "")
+                        match keysym with
+                        | 0xff08u -> "Backspace" | 0xff0du -> "Enter" | 0xff1bu -> "Escape"
+                        | 0xff09u | 0xfe20u -> "Tab" | 0xffffu -> "Delete"
+                        | 0xff50u -> "Home" | 0xff57u -> "End" | 0xff52u -> "ArrowUp"
+                        | 0xff54u -> "ArrowDown" | 0xff51u -> "ArrowLeft" | 0xff53u -> "ArrowRight"
+                        | _ -> defaultArg (Keyboard.textOfKeysym keysym) ""
                     if keyName <> "" then
                         if not (onKey keyName shift) then
                             match keyName with
                             | "Backspace" -> if v.Peek().Length > 0 then v.Value <- v.Peek().Substring(0, v.Peek().Length - 1)
                             | "Escape" -> Focus.blur ()
-                            | c when c.Length = 1 -> v.Value <- v.Peek() + c
+                            | c when c.Length = 1 || Keyboard.textOfKeysym keysym = Some c -> v.Value <- v.Peek() + c
                             | _ -> ()
                         win.RequestRedraw()
                 | _ -> keyHandler.Value kc shift ctrl alt; win.RequestRedraw()
         | KeyUp(kc, keysym) ->
+            let keysym = resolve kc keysym shift ctrl alt
             match Focus.binding with
             | Some(RawBinding sink) -> sink.KeyUp(kc, keysym, shift, ctrl, alt)
             | _ -> ()
-            if kc = 50 || kc = 62 then shift <- false
-            elif kc = 37 || kc = 105 then ctrl <- false
-            elif kc = 64 || kc = 108 then alt <- false
+            if (match win with :? WaylandWindow -> false | _ -> true) then
+                if kc = 50 || kc = 62 then shift <- false
+                elif kc = 37 || kc = 105 then ctrl <- false
+                elif kc = 64 || kc = 108 then alt <- false
+        | ModifiersChanged(s, c, a) -> shift <- s; ctrl <- c; alt <- a
+        | FocusChange focused ->
+            windowFocused.Value <- focused
+            if not focused then shift <- false; ctrl <- false; alt <- false
         | Resize(nw, nh) -> curW <- nw; curH <- nh; rootEl.NeedsLayout <- true; win.RequestRedraw()
         | Close -> win.Close()
         | _ -> ()
 
     let onRender (rw: int) (rh: int) : Cmd list =
+        let mutable action = Unchecked.defaultof<unit -> unit>
+        let mutable budget = 128
+        while budget > 0 && posted.TryDequeue(&action) do
+            action ()
+            budget <- budget - 1
+        if not posted.IsEmpty then win.RequestRedraw()
         if rw <> curW || rh <> curH then curW <- rw; curH <- rh; rootEl.NeedsLayout <- true
         rootEl.Layout(BoxConstraints.tightWH (float rw) (float rh))
         flushLayout ()
@@ -188,10 +200,14 @@ let private runWith (accelerated: bool) (title: string) (w: int) (h: int) (root:
         else cmds
 
     try win.Run(onInput, onRender)
-    finally match gl with Some backend -> backend.Destroy() | None -> ()
+    finally
+        disposeRoot ()
+        match gl with Some backend -> backend.Destroy() | None -> ()
 
-let run title w h root = runWith false title w h root
-let runAccelerated title w h root = runWith true title w h root
+/// Software Wisp host for an application which owns its native window lifetime.
+let runWindow win w h root = runWith false win w h root
+let run title w h root = runWindow (createWindow title w h) w h root
+let runAccelerated title w h root = runWith true (createWindow title w h) w h root
 
 // ── headless screenshot (layout+paint to PNG, no window) ──
 let private writePng (fb: Framebuffer) (outPath: string) =
