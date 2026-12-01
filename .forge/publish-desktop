@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Pack and publish the self-contained PDF viewer archive to NuGet."""
+import html
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+import uuid
+
+ROOT = Path(__file__).resolve().parent.parent
+PACKAGE_ID = "Rbt.Wisp.PdfViewer.Desktop"
+
+
+def main():
+    build_only = len(sys.argv) == 4 and sys.argv[1] == "--build-only"
+    if len(sys.argv) != 1 and not build_only:
+        raise SystemExit("usage: publish-desktop [--build-only VERSION OUTPUT_DIRECTORY]")
+    version = sys.argv[2] if build_only else os.environ["FORGE_VERSION"]
+    version = version.removeprefix("v")
+    sha = os.environ.get("FORGE_SOURCE_SHA", "")
+    with tempfile.TemporaryDirectory(prefix="wisp-desktop-") as temp:
+        work = Path(temp)
+        archives = work / "archives"
+        subprocess.run(["bash", str(ROOT / "pdfviewer/package-app.sh"), version, str(archives)], check=True)
+        archive = archives / f"rbt-pdf-viewer-{version}-linux-x64.tar.gz"
+        output = Path(sys.argv[3]).resolve() if build_only else work / "packages"
+        output.mkdir(parents=True, exist_ok=True)
+        package(work, output, archive, version, sha)
+        if not build_only:
+            publish(output / f"{PACKAGE_ID}.{version}.nupkg", sha)
+
+
+def package(work, output, archive, version, sha):
+    project = work / f"{PACKAGE_ID}.csproj"
+    readme = work / "README.txt"
+    readme.write_text(f"Linux x86-64 application archive: tools/{archive.name}\nExtract it with: tar xzf {archive.name}\nRun PdfViewer inside the extracted directory with a PDF file as its argument. A graphical Linux session is required.\n", encoding="utf-8")
+    project.write_text(f'''<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><PackageId>{PACKAGE_ID}</PackageId><Version>{html.escape(version)}</Version><Authors>Rbt</Authors><Description>Self-contained Linux x86-64 PDF viewer.</Description><IncludeBuildOutput>false</IncludeBuildOutput><EnableDefaultItems>false</EnableDefaultItems><RepositoryType>git</RepositoryType><RepositoryCommit>{html.escape(sha)}</RepositoryCommit></PropertyGroup>
+  <ItemGroup><None Include="{html.escape(str(archive))}" Pack="true" PackagePath="tools/"/><None Include="{html.escape(str(readme))}" Pack="true" PackagePath="tools/"/></ItemGroup>
+</Project>''', encoding="utf-8")
+    subprocess.run(["dotnet", "pack", str(project), "-c", "Release", "-o", str(output)], check=True)
+
+
+def publish(path, sha):
+    source = os.environ["FORGE_PACKAGE_SOURCE"]
+    token = json.loads(os.environ["FORGE_PACKAGE_API_KEYS"])["Rbt.Wisp"]
+    with urllib.request.urlopen(source, timeout=30) as response:
+        index = json.load(response)
+    endpoint = next(urllib.parse.urljoin(source, resource["@id"]) for resource in index["resources"]
+                    if any(t.split("/", 1)[0] == "PackagePublish" for t in ([resource["@type"]] if isinstance(resource["@type"], str) else resource["@type"])))
+    boundary = "----ForgePackage" + uuid.uuid4().hex
+    body = (f'--{boundary}\r\nContent-Disposition: form-data; name="package"; filename="{path.name}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode() + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+    request = urllib.request.Request(endpoint, data=body, method="PUT", headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "X-NuGet-ApiKey": token, "X-Forge-Source-Sha": sha, "X-Forge-Version-Mode": "explicit"})
+    with urllib.request.urlopen(request, timeout=300) as response:
+        print(f"published {path.name}: HTTP {response.status}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
