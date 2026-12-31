@@ -41,9 +41,37 @@ let rec private absPos (e: Element) : float * float =
     | Some p -> let px, py = absPos p in px + e.X, py + e.Y
     | None -> e.X, e.Y
 
-/// Build the root once and run the window loop. Accelerated mode keeps a persistent
-/// GLES backend; current platform windows still present its readback through SHM.
+/// Returns true only when the command tree requires a GLES context (retained GLES layer,
+/// GPU shader fill, or external GL texture blit) and cannot be rendered directly into SHM.
+let rec private needsOffscreenGl (cmds: Cmd list) : bool =
+    let rec anyCmd = function
+        | [] -> false
+        | RetainedGlesLayer _ :: _ | ShaderFill _ :: _
+        | BlitExternalTexture _ :: _ | BlitTexture _ :: _ -> true
+        | Group (_, _, children) :: rest
+        | Group3D (_, _, children) :: rest
+        | WithShape (_, children) :: rest
+        | Clip (_, _, children) :: rest
+        | Filtered (_, children) :: rest
+        | Mask (_, children) :: rest
+        | SaveRestore children :: rest
+        | Blend (_, children) :: rest
+        | AntiAlias (_, children) :: rest
+        | BackdropFilter (_, _, _, children) :: rest
+        | TransparencyGroup (_, _, _, _, _, children) :: rest
+        | ColorManagedGroup (_, _, _, _, _, _, children) :: rest
+        | ColorManagedGroup4 (_, _, _, _, _, _, children) :: rest -> anyCmd children || anyCmd rest
+        | _ :: rest -> anyCmd rest
+    anyCmd cmds
+
+/// Build the root once and run the window loop. Accelerated mode requests zero-copy
+/// GL-direct DMABUF presentation on WaylandWindow and avoids full-frame CPU readback
+/// + staging Blit copies whenever the window can present cmds directly.
 let private runWith (accelerated: bool) (win: IWindow) (w: int) (h: int) (root: unit -> Element) =
+    if accelerated then
+        match win with
+        | :? WaylandWindow as wayland -> wayland.RequestGlDirect(true)
+        | _ -> ()
     use symbols = new Keyboard.X11Symbols()
     let resolve kc sym shift ctrl alt =
         match win with
@@ -191,12 +219,23 @@ let private runWith (accelerated: bool) (win: IWindow) (w: int) (h: int) (root: 
         flushLayout ()
         let cmds = Clear Wisp.Theme.Palette.bg :: rootEl.Paint(0.0, 0.0)
         if accelerated then
-            ensureGl rw rh
-            let backend = gl.Value
-            backend.Backend.Init rw rh
-            backend.Backend.Submit cmds
-            backend.Backend.Finish() |> ignore
-            [ Blit(backend.Readback(), vec2 0.0 0.0, 1.0) ]
+            let glDirect =
+                match win with
+                | :? WaylandWindow as wayland -> wayland.GlDirectActive
+                | _ -> false
+            if glDirect || not (needsOffscreenGl cmds) then
+                // Zero-copy present: WaylandWindow.RenderFrameGlDirect renders straight to
+                // GBM/DMABUF, and SHM windows render straight into the mapped SHM pool via InitInto.
+                cmds
+            else
+                // Only fall back to offscreen pbuffer GL when a non-GL-direct window actually
+                // contains RetainedGlesLayer/ShaderFill commands.
+                ensureGl rw rh
+                let backend = gl.Value
+                backend.Backend.Init rw rh
+                backend.Backend.Submit cmds
+                backend.Backend.Finish() |> ignore
+                [ Blit(backend.Readback(), vec2 0.0 0.0, 1.0) ]
         else cmds
 
     try win.Run(onInput, onRender)
@@ -214,23 +253,27 @@ let private writePng (fb: Framebuffer) (outPath: string) =
     let dir = Path.GetDirectoryName outPath
     if not (String.IsNullOrEmpty dir) then Directory.CreateDirectory dir |> ignore
     let n = fb.W * fb.H
-    let bytes = Array.zeroCreate<byte> (n * 4)
-    let span = fb.Px.Span
-    for i in 0 .. n - 1 do
-        let c = Color.fromPremul (Pixel.toColor span.[i])
-        let o = i * 4
-        bytes.[o] <- c.B; bytes.[o + 1] <- c.G; bytes.[o + 2] <- c.R; bytes.[o + 3] <- c.A
-    let psi = ProcessStartInfo("ffmpeg")
-    psi.UseShellExecute <- false
-    psi.RedirectStandardInput <- true
-    psi.RedirectStandardError <- true
-    [ "-y"; "-f"; "rawvideo"; "-pixel_format"; "bgra"; "-video_size"; sprintf "%dx%d" fb.W fb.H
-      "-i"; "pipe:0"; "-frames:v"; "1"; outPath ] |> List.iter psi.ArgumentList.Add
-    let p = Process.Start psi
-    p.StandardInput.BaseStream.Write(bytes, 0, bytes.Length)
-    p.StandardInput.BaseStream.Flush(); p.StandardInput.Close()
-    p.StandardError.ReadToEnd() |> ignore
-    p.WaitForExit()
+    let byteLen = n * 4
+    let bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(byteLen)
+    try
+        let span = fb.Px.Span
+        for i in 0 .. n - 1 do
+            let c = Color.fromPremul (Pixel.toColor span.[i])
+            let o = i * 4
+            bytes.[o] <- c.B; bytes.[o + 1] <- c.G; bytes.[o + 2] <- c.R; bytes.[o + 3] <- c.A
+        let psi = ProcessStartInfo("ffmpeg")
+        psi.UseShellExecute <- false
+        psi.RedirectStandardInput <- true
+        psi.RedirectStandardError <- true
+        [ "-y"; "-f"; "rawvideo"; "-pixel_format"; "bgra"; "-video_size"; sprintf "%dx%d" fb.W fb.H
+          "-i"; "pipe:0"; "-frames:v"; "1"; outPath ] |> List.iter psi.ArgumentList.Add
+        use p = Process.Start psi
+        p.StandardInput.BaseStream.Write(bytes, 0, byteLen)
+        p.StandardInput.BaseStream.Flush(); p.StandardInput.Close()
+        p.StandardError.ReadToEnd() |> ignore
+        p.WaitForExit()
+    finally
+        System.Buffers.ArrayPool<byte>.Shared.Return(bytes)
 
 /// Build the root once, layout+paint at w×h, and write a PNG — for headless verification.
 let shot (w: int) (h: int) (root: unit -> Element) (outPath: string) =
